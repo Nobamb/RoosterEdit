@@ -1142,6 +1142,19 @@ function installCommand(args) {
   console.log("\nNext:");
   console.log("  1. Open your agent in the project where you want to make videos.");
   console.log('  2. Say: "Set up RoosterEdit and check my environment."');
+  // A clone (or fork) may carry changes the npm release does not have, so never
+  // point its user at `npx rooster-edit@latest`, which would overwrite them.
+  if (exists(path.join(SKILL_ROOT, ".git"))) {
+    const script = path.join(SKILL_ROOT, "scripts", "rooster.mjs");
+    const target = args.dir
+      ? ` --dir "${path.resolve(CWD, String(args.dir))}"`
+      : `${args.harness ? ` --harness ${harness}` : ""}${args.global ? " --global" : ""}`;
+    console.log(`  3. Or run: node "${path.join(result.dest, "scripts", "rooster.mjs")}" doctor`);
+    console.log(`\nUpdate later: update the clone at "${SKILL_ROOT}", then run`);
+    console.log(`  node "${script}" install${target} --force`);
+    console.log("  (`npx rooster-edit@latest` installs the npm release and overwrites local changes.)");
+    return;
+  }
   console.log("  3. Or run: npx rooster-edit doctor");
   console.log("\nUpdate later with: npx rooster-edit@latest install --force");
 }
