@@ -139,6 +139,7 @@ import {
 import { getBrollIndex } from "./lib/broll-index.mjs";
 import { contactSheetArgs, extractFramesArgs } from "./lib/qa-frames.mjs";
 import { generateVoiceover } from "./lib/tts-runner.mjs";
+import { resolveTtsSpawn } from "./lib/tts-spawn.mjs";
 import { harnessIds, installSkill } from "./lib/install.mjs";
 import {
   fasterWhisperArgs,
@@ -5418,7 +5419,12 @@ async function ttsCommand(args) {
     refresh: Boolean(args.refresh),
     cachePath: path.join(project.dir, "edit", "voiceover.cache.json"),
     run: (descriptor) => {
-      const result = run(descriptor.command, descriptor.args, {
+      // On Windows the narration text must not pass through cmd.exe (npx.cmd).
+      const spawn = resolveTtsSpawn(descriptor.command, descriptor.args, {
+        hyperFramesBin: hyperFramesBin(),
+      });
+      if (spawn.error) return { ok: false, status: null, stdout: "", stderr: spawn.error, error: spawn.error };
+      const result = run(spawn.command, spawn.args, {
         cwd: descriptor.cwd,
         timeout: 5 * 60 * 1000,
       });

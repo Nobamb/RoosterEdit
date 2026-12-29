@@ -107,6 +107,8 @@ buildTtsArgs({
 
 `hyperframes` returns an `npx --no-install hyperframes tts ...` shape. Verify its flags with `npx --no-install hyperframes tts --help` before running; CLI flags can change between releases. Known API ids (`openai`, `elevenlabs`, `gemini`) return `command: null`; call their SDK or REST API after permission instead of building a shell command.
 
+On Windows, `tts --generate` keeps narration text away from `cmd.exe`: the `npx` HyperFrames command runs the installed HyperFrames CLI with Node directly, and any other `.cmd`, `.bat`, or package-manager TTS command is refused. Use an `.exe` as a custom TTS command.
+
 ## Voiceover manifest
 
 `buildVoiceoverPlan({ lines, outDir })` writes nothing. It returns a `rooster.voiceover/v1` manifest with deterministic audio paths and null timing placeholders. Optional fields include `provider`, `voice`, `rate`, `language`, and `ext`.
