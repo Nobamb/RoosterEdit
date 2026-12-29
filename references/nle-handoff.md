@@ -83,7 +83,7 @@ node "<skill>/scripts/rooster.mjs" timeline meu-video --open
 
 - `--engine hyperframes` selects the element renderer. It is the only one: registry blocks, canvas scenes, and the generated plan all run there. FFmpeg is rejected here because it builds the base, not the element clips.
 - `new --target filmcraft` records `timeline: "filmcraft"` in `project.json`; later `build` calls with no target keep using FilmCraft.
-- `build --target filmcraft` runs FFmpeg for the base cut and audio mix, renders each element as a transparent clip, and assembles the `.fcproj`.
+- `build --target filmcraft` runs FFmpeg for the base cut and audio mix, draws text graphics as native graphic clips, renders the other elements as transparent clips, and assembles the `.fcproj` (see `references/engines.md`; `--graphics hyperframes` renders every element as a clip).
 - Elements are MOV ProRes 4444 with alpha, one HyperFrames composition per element.
 - `--if-needed` skips when the plan, base, renderer, and format state key is unchanged.
 - `--force` archives the previous `.fcproj` under `engine/filmcraft/archive/` and rebuilds.

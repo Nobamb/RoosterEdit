@@ -208,7 +208,7 @@ FilmCraft is an optional timeline target (`build --target filmcraft`), not a thi
 
 - **V1**: source video clips only, one clip per keep, in cut-timeline order.
 - **A1**: the mixed base audio (voice plus music) from FFmpeg.
-- **V2+**: one transparent element clip per renderable plan element, packed into the first free lane (greedy, non-overlapping).
+- **V2+**: one clip per renderable plan element, packed into the first free lane (greedy, non-overlapping): a native graphic clip for text graphics, otherwise a transparent HyperFrames clip (see `references/engines.md`).
 - **Markers**: chapters, elements, and cut boundaries.
 - **Captions**: imported from `edit/captions/*.srt` or `.vtt` on the first build.
 

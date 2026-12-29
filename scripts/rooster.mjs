@@ -24,6 +24,8 @@ import { hyperframesTransition, hyperframesZoom } from "./features/motion.mjs";
 import { renderChartSvg, validateChart, chartSummary } from "./features/charts.mjs";
 import { splitScript, detectTtsProviders, buildTtsArgs, buildVoiceoverPlan, defaultTtsVoice } from "./features/tts.mjs";
 import { videoEncoderArgs } from "./features/encoders.mjs";
+import { elementTemplate, elementPosition, listItems, splitLowerThird, emphasisParts } from "./features/element-text.mjs";
+import { nativeTemplate, graphicLayout, graphicCreateCommand, graphicDetailCommands } from "./features/filmcraft-graphics.mjs";
 import { buildMulticamPlan, speedFilter, jlCutOffsets } from "./features/multicam.mjs";
 import { cacheClear, cacheGc, cacheInfo, cacheRoot, readCache, withCache } from "./lib/cache.mjs";
 import { runAsync, runPool } from "./lib/exec.mjs";
@@ -71,6 +73,7 @@ import {
   filmCraftOnboardingPrompt,
   filmCraftRun,
   filmCraftStatus,
+  runFilmCraft,
   filmCraftVersion,
   findFilmCraft,
   normalizeFilmCraftBridge,
@@ -6866,70 +6869,6 @@ function renderHyperFramesElement(element, index, theme = {}) {
   );
 }
 
-function elementTemplate(element, text, data) {
-  if (element.type === "custom" || element.template === "custom") return "custom";
-  if (element.template) return String(element.template);
-  const role = String(element.role || "").toLowerCase();
-  switch (String(element.type || "")) {
-    case "letreiro":
-      return role === "chapter" || role === "section" ? "chapter" : "title";
-    case "caption-emphasis":
-      return "emphasis";
-    case "lower-third":
-      return "lower-third";
-    case "lista":
-      return "list";
-    case "end-card":
-      return "end-card";
-    case "broll":
-      return "broll";
-    case "parallax":
-      return "parallax";
-    case "canvas":
-      return "canvas";
-    case "grafico":
-      if (element.chart) return "chart";
-      if (data.rows || /\d/.test(text) && /→|->|a\s|para/i.test(text)) return "counter";
-      if (data.nodes || /→|->|=|\+|·/.test(text)) return "diagram";
-      if (String(data.command || "").length) return "terminal";
-      return "callout";
-    default:
-      return "callout";
-  }
-}
-
-function elementPosition(element, template, data) {
-  const explicit = String(element.position || data.position || "");
-  if (["top-left", "top-right", "bottom-left", "bottom-right", "center", "center-left"].includes(explicit)) {
-    return explicit;
-  }
-  if (template === "custom") return "center";
-  switch (template) {
-    case "chapter":
-    case "title":
-      return "center-left";
-    case "parallax":
-      return "center-left";
-    case "canvas":
-      return "center";
-    case "counter":
-      return "top-right";
-    case "diagram":
-      return "bottom-right";
-    case "emphasis":
-      return "bottom-center";
-    case "lower-third":
-    case "list":
-    case "callout":
-    case "terminal":
-      return "bottom-left";
-    case "end-card":
-      return "center";
-    default:
-      return "bottom-right";
-  }
-}
-
 function diagramNodes(text, data) {
   if (Array.isArray(data.nodes) && data.nodes.length) {
     return data.nodes.map((node) => (typeof node === "string" ? node : node?.label || node?.text || "")).filter(Boolean);
@@ -6958,36 +6897,6 @@ function counterRows(text, data) {
     return parts.map((part, index) => ({ value: part, label: index === 0 ? "antes" : "depois" }));
   }
   return [{ value: String(text || "—"), label: data.label || "" }];
-}
-
-function listItems(text, data) {
-  if (Array.isArray(data.items) && data.items.length) {
-    return data.items.map((item) => (typeof item === "string" ? item : item?.label || item?.text || "")).filter(Boolean);
-  }
-  return String(text || "")
-    .split(/\s*(?:·|\||,|\n)\s*/g)
-    .map((item) => item.trim())
-    .filter(Boolean)
-    .slice(0, 6);
-}
-
-function splitLowerThird(text, data) {
-  if (data.name || data.role) {
-    return { name: String(data.name || "").trim(), role: String(data.role || "").trim() };
-  }
-  const parts = String(text || "")
-    .split(/\s*(?:·|—|–|\|)\s*/g)
-    .map((part) => part.trim())
-    .filter(Boolean);
-  return { name: parts[0] || "", role: parts.slice(1).join(" · ") };
-}
-
-function emphasisParts(text, data) {
-  return {
-    text: String(data.text ?? text ?? "").trim(),
-    strike: String(data.strike ?? "").trim(),
-    tag: String(data.tag ?? "").trim(),
-  };
 }
 
 /**
@@ -8281,6 +8190,59 @@ function filmCraftMarkerCommands(markers) {
     }));
 }
 
+/** Fonts FilmCraft can use here, including installed system fonts. */
+function filmCraftFonts(cli) {
+  const result = runFilmCraft(cli, ["exec", "fonts.list", JSON.stringify({ system: true })]);
+  try {
+    const parsed = JSON.parse(result.stdout);
+    const fonts = Array.isArray(parsed) ? parsed : parsed?.result;
+    if (result.ok && Array.isArray(fonts)) return fonts;
+  } catch {
+    // Reported below.
+  }
+  console.warn("  ! Could not list FilmCraft fonts; text uses FilmCraft's default font.");
+  return [];
+}
+
+/** Lay out the elements FilmCraft draws itself and key each one by its content. */
+function filmCraftGraphics(cli, specs, theme, format, fps) {
+  if (!specs.length) return [];
+  const width = Number(format.width) || 1920;
+  const height = Number(format.height) || 1080;
+  const fonts = filmCraftFonts(cli);
+  return specs.map((spec) => {
+    const layout = graphicLayout(spec.element, { width, height, theme, fonts });
+    const hash = hashKey(["rooster.filmcraft-graphic/v1", layout, spec.start, spec.duration, spec.trackIndex, fps]);
+    return { spec, layout, hash };
+  });
+}
+
+/** Draw one graphic clip in the FilmCraft project and return its state entry. */
+function addFilmCraftGraphic(cli, projectFile, graphic, fps) {
+  const { spec, layout, hash } = graphic;
+  const timing = { track: spec.trackIndex, start: spec.start, duration: spec.duration, fps };
+  const created = filmCraftRun(cli, projectFile, [graphicCreateCommand(layout, timing)], { save: true });
+  const clip = created.results?.[0]?.result?.clip;
+  if (!created.ok || clip === undefined || clip === null) {
+    fail(`FilmCraft could not create the graphic "${spec.id}":\n${created.error || created.stderr || "no clip id returned"}`);
+  }
+  const detailed = filmCraftRun(cli, projectFile, graphicDetailCommands(layout, clip, timing), { save: true });
+  if (!detailed.ok) {
+    fail(`FilmCraft could not draw the graphic "${spec.id}":\n${detailed.error || detailed.stderr || "unknown error"}`);
+  }
+  if (detailed.results.at(-1)?.result?.layers?.some((layer) => layer.overflow)) {
+    console.warn(`  ! ${spec.id}: some text does not fit its box. Shorten it, or fix the box in FilmCraft.`);
+  }
+  return {
+    hash,
+    native: true,
+    clip,
+    track: `V${spec.trackIndex}`,
+    start: spec.start,
+    duration: spec.duration,
+  };
+}
+
 function syncFilmCraftProject({
   project,
   plan,
@@ -8288,6 +8250,7 @@ function syncFilmCraftProject({
   base,
   baseKey,
   rendered,
+  graphics = [],
   specs,
   format,
   fps,
@@ -8456,6 +8419,10 @@ function syncFilmCraftProject({
       }
     });
 
+    for (const graphic of graphics) {
+      elements[graphic.spec.id] = addFilmCraftGraphic(cli, paths.projectFile, graphic, fps);
+    }
+
     if (captionsFile) {
       const captions = filmCraftRun(
         cli,
@@ -8519,7 +8486,7 @@ function syncFilmCraftProject({
     }
   }
 
-  const currentIds = new Set(rendered.map((item) => item.spec.id));
+  const currentIds = new Set([...rendered, ...graphics].map((item) => item.spec.id));
   const removed = Object.keys(state.elements || {}).filter((id) => !currentIds.has(id));
   for (const id of removed) {
     const clip = state.elements[id]?.clip;
@@ -8538,6 +8505,15 @@ function syncFilmCraftProject({
     state.tracks = { ...(state.tracks || {}), video: neededVideoTracks, audio: state.tracks?.audio || 3 };
   }
 
+  const redraw = [];
+  for (const graphic of graphics) {
+    const previous = state.elements[graphic.spec.id];
+    const hasClip = previous && previous.clip !== null && previous.clip !== undefined;
+    if (hasClip && previous.hash === graphic.hash) continue;
+    if (hasClip) commands.push({ id: "timeline.delete", params: { clips: [previous.clip], ripple: false } });
+    redraw.push(graphic);
+  }
+
   const elementActions = [];
   for (const item of rendered) {
     const spec = item.spec;
@@ -8549,7 +8525,8 @@ function syncFilmCraftProject({
       const sameWindow =
         Math.abs(Number(previous.start) - Number(spec.start)) < 0.001 &&
         Math.abs(Number(previous.duration) - Number(spec.duration)) < 0.001;
-      if (sameWindow) {
+      // A graphic clip cannot take a movie in place; delete it and place anew.
+      if (sameWindow && !previous.native) {
         const key = importKey(`replace:${spec.id}`, item.file);
         elementActions.push({ kind: "replace", spec, key, clip: previous.clip, hash: item.hash, file: item.file });
       } else {
@@ -8687,6 +8664,11 @@ function syncFilmCraftProject({
     }
   }
 
+  // After the deletions above, so the old clips no longer occupy their tracks.
+  for (const graphic of redraw) {
+    state.elements[graphic.spec.id] = addFilmCraftGraphic(cli, paths.projectFile, graphic, fps);
+  }
+
   if (baseChanged) {
     state.cuts = nextCuts;
     state.audio = nextAudio;
@@ -8722,6 +8704,10 @@ function buildFilmCraft(project, plan, args) {
   const plannedDuration = Number(remapped.duration) || Number(format.duration) || 0;
   const baseKey = planMediaKey(project, plan, remapped.keeps, args).mediaKey;
   const filmcraftVersion = filmCraftVersion(cli);
+  const graphicsMode = String(args.graphics || "filmcraft").toLowerCase();
+  if (!["filmcraft", "hyperframes"].includes(graphicsMode)) {
+    fail(`Unknown --graphics "${args.graphics}". Use filmcraft or hyperframes.`);
+  }
   const elementEngines = new Set([engine]);
   for (const element of remapped.plan.elements || []) {
     const resolved = elementEngine(element, engine);
@@ -8777,6 +8763,7 @@ function buildFilmCraft(project, plan, args) {
     }),
     baseKey,
     { width: Number(format.width) || 1920, height: Number(format.height) || 1080, fps, duration: plannedDuration },
+    graphicsMode,
   ]);
   const stateFilesOk = state
     ? [state.base?.path, ...Object.values(state.elements || {}).map((element) => element.file)]
@@ -8825,9 +8812,14 @@ function buildFilmCraft(project, plan, args) {
     duration,
   }).filter((marker) => Number(marker.time) >= 0 && Number(marker.time) <= duration + 0.001);
 
-  const rendered = groupSpecsByEngine(specs, engine).flatMap((group) =>
+  const native =
+    graphicsMode === "filmcraft" ? specs.filter((spec) => spec.renderable && nativeTemplate(spec.element)) : [];
+  const nativeIds = new Set(native.map((spec) => spec.id));
+  const clipSpecs = specs.filter((spec) => !nativeIds.has(spec.id));
+  const rendered = groupSpecsByEngine(clipSpecs, engine).flatMap((group) =>
     renderFilmCraftElements(project, finalPlan, group.specs, theme, group.engine, args, paths)
   );
+  const graphics = filmCraftGraphics(cli, native, theme, finalPlan.format, fps);
   const captionsFile = filmCraftCaptionsFile(project);
   const nextState = syncFilmCraftProject({
     project,
@@ -8836,6 +8828,7 @@ function buildFilmCraft(project, plan, args) {
     base,
     baseKey,
     rendered,
+    graphics,
     specs: specs.filter((spec) => spec.renderable),
     format: finalPlan.format,
     fps,
@@ -8885,7 +8878,9 @@ function buildFilmCraft(project, plan, args) {
   heading(`Built FilmCraft timeline — ${project.slug}`);
   console.log(`  project:  ${paths.projectFile}`);
   console.log(`  base:     ${base.kind} · ${duration.toFixed(2)}s`);
-  console.log(`  elements: ${rendered.length} (${cachedCount} cached) · ${skippedSpecs.length} skipped`);
+  console.log(
+    `  elements: ${graphics.length} drawn in FilmCraft · ${rendered.length} clip(s) (${cachedCount} cached) · ${skippedSpecs.length} skipped`
+  );
   if (skippedSpecs.length) {
     console.log(`  skipped:  ${skippedSpecs.map((spec) => `${spec.id} (${spec.type})`).join(", ")}`);
   }
@@ -10299,6 +10294,7 @@ HyperFrames CLI options:
   --json                          Machine-readable output
   --allow-cut-only                Allow a plan with no visual elements
   --allow-no-music                Allow a plan with no music decision
+  --graphics <id>                 FilmCraft target: filmcraft draws text graphics (default) | hyperframes
   --allow-skipped-elements        Build even when the engine cannot render an element
   --strict-plan                   Fail on any plan quality warning
   --sample <n>                    Build a short montage with n elements (default: 3)

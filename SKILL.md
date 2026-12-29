@@ -354,7 +354,7 @@ Run the build through `engineer`. It owns the generated code, the logs in `work/
 
 ### Optional FilmCraft timeline
 
-FilmCraft is an opt-in assembly target, not a creative engine: `--target filmcraft` on `new` or `build`. FFmpeg bakes the base cut and audio mix, HyperFrames renders each element as a transparent ProRes 4444 clip, and FilmCraft assembles the `.fcproj` with V1 source clips, A1 mix, elements on V2+, markers, and captions. It needs the `filmcraft-cli`; it does not need the MCP.
+FilmCraft is an opt-in assembly target, not a creative engine: `--target filmcraft` on `new` or `build`. FFmpeg bakes the base cut and audio mix, FilmCraft draws the text graphics itself as editable graphic clips, HyperFrames renders the other elements as transparent ProRes 4444 clips, and FilmCraft assembles the `.fcproj` with V1 source clips, A1 mix, elements on V2+, markers, and captions. It needs the `filmcraft-cli`; it does not need the MCP. `--graphics hyperframes` renders every element with HyperFrames instead.
 
 ```bash
 node "<skill>/scripts/rooster.mjs" build en-tech/video-x --target filmcraft --engine hyperframes
