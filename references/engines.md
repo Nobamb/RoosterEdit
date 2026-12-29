@@ -138,6 +138,8 @@ node "<skill>/scripts/rooster.mjs" hyperframes timeline <slug> --json
 node "<skill>/scripts/rooster.mjs" hyperframes history <slug> --since mine --who <you>
 ```
 
+The wrapper runs only an installed HyperFrames and never downloads one. Lookup order: `ROOSTER_HYPERFRAMES_BIN`, `<workspace>/cache/tools`, `node_modules` in the working directory, `~/.rooster/tools`, a global `npm install -g`, then the npx cache.
+
 If the `hyperframes` skill is installed, load it and follow its contract. If not, use the commands above and the render contract below. Do not assume the CLI version; check `npx hyperframes --version` or `npx hyperframes doctor`.
 
 ### Project shape

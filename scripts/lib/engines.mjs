@@ -124,6 +124,68 @@ export function npmCacheRoots(env = process.env, options = {}) {
 }
 
 /**
+ * Global `node_modules` directories (`npm install -g`), in npm's own order of
+ * precedence: env prefix, user `.npmrc` prefix, then the platform default.
+ * Read from the filesystem only; npm is never spawned.
+ *
+ * @param {NodeJS.ProcessEnv} [env]
+ * @param {{ platform?: NodeJS.Platform, execPath?: string|null }} [options]
+ *   `execPath` locates the default prefix of the running Node. It defaults to
+ *   `process.execPath` only for the real environment, so a custom `env` stays
+ *   self-contained.
+ * @returns {string[]}
+ */
+export function npmGlobalRoots(env = process.env, options = {}) {
+  const source = env || {};
+  options = options || {};
+  const platform = options.platform || process.platform;
+  const home = source.USERPROFILE || source.HOME || os.homedir();
+  const execPath =
+    options.execPath !== undefined
+      ? options.execPath
+      : source === process.env
+        ? process.execPath
+        : null;
+  const roots = [];
+  const addPrefix = (prefix) => {
+    const resolved = resolvePath(prefix);
+    if (!resolved) return;
+    const root =
+      platform === "win32"
+        ? path.join(resolved, "node_modules")
+        : path.join(resolved, "lib", "node_modules");
+    if (!roots.includes(root)) roots.push(root);
+  };
+
+  addPrefix(source.npm_config_prefix || source.NPM_CONFIG_PREFIX);
+  addPrefix(npmrcPrefix(home));
+  if (platform === "win32" && source.APPDATA) addPrefix(path.join(source.APPDATA, "npm"));
+  if (execPath) {
+    const binDir = path.dirname(execPath);
+    addPrefix(platform === "win32" ? binDir : path.dirname(binDir));
+  }
+
+  return roots;
+}
+
+/** The `prefix=` value of the user's `.npmrc`, with `~` and `${HOME}` expanded. */
+function npmrcPrefix(home) {
+  if (!home) return null;
+  let text;
+  try {
+    text = fs.readFileSync(path.join(home, ".npmrc"), "utf8");
+  } catch {
+    return null;
+  }
+  const match = text.match(/^[ \t]*prefix[ \t]*=[ \t]*(.+?)[ \t]*\r?$/m);
+  if (!match) return null;
+  return match[1]
+    .replace(/^["']|["']$/g, "")
+    .replace(/^~(?=$|[\\/])/, () => home)
+    .replace(/\$\{HOME\}/g, () => home);
+}
+
+/**
  * Resolve the HyperFrames binary from a package.json. Falls back to the
  * conventional `bin/hyperframes.mjs` when the manifest has no bin field.
  */
@@ -149,7 +211,7 @@ function binaryFromPackage(pkgPath) {
 /**
  * All HyperFrames candidates in priority order.
  *
- * @param {{ workspace?: string, cwd?: string, home?: string, env?: NodeJS.ProcessEnv }} [options]
+ * @param {{ workspace?: string, cwd?: string, home?: string, env?: NodeJS.ProcessEnv, platform?: NodeJS.Platform, execPath?: string|null }} [options]
  * @returns {Array<{ bin: string, pkgPath: string|null, source: string }>}
  */
 export function hyperFramesBinCandidates(options = {}) {
@@ -201,6 +263,11 @@ export function hyperFramesBinCandidates(options = {}) {
     push(path.join(home, "tools", "node_modules", "hyperframes", HYPERFRAMES_BIN), "home");
   }
 
+  for (const root of npmGlobalRoots(env, options)) {
+    const pkgPath = path.join(root, "hyperframes", "package.json");
+    if (fileExists(pkgPath)) push(binaryFromPackage(pkgPath), "npm-global", pkgPath);
+  }
+
   // Last resort: npm's _npx cache. Read package.json only; never run npx.
   const npxCandidates = [];
   for (const root of npmCacheRoots(env)) {
@@ -236,7 +303,7 @@ export function hyperFramesBinCandidates(options = {}) {
  * Locate a usable HyperFrames binary.
  *
  * Order: env override, workspace cache, cwd node_modules, home tools,
- * npm _npx cache. Returns null when nothing is available.
+ * global npm install, npm _npx cache. Returns null when nothing is available.
  *
  * @param {{ workspace?: string, cwd?: string, home?: string, env?: NodeJS.ProcessEnv }} [options]
  * @returns {{ bin: string, pkgPath: string|null, source: string } | null}

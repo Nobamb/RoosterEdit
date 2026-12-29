@@ -10,6 +10,7 @@ import {
   hyperFramesBinCandidates,
   hyperFramesVersion,
   npmCacheRoots,
+  npmGlobalRoots,
 } from "../lib/engines.mjs";
 
 const tempDirs = [];
@@ -229,4 +230,60 @@ test("engineVersion reports HyperFrames and rejects removed engines", () => {
   assert.equal(engineVersion("remotion", {}), null);
   assert.equal(engineVersion("ffmpeg", { workspace, cwd, home, env }), null);
   assert.equal(engineVersion("unknown", {}), null);
+});
+
+test("a global npm install is found, after home tools and before the npx cache", () => {
+  const root = makeTemp();
+  const env = baseEnv(root);
+  const options = {
+    workspace: path.join(root, "workspace"),
+    cwd: path.join(root, "cwd"),
+    home: path.join(root, "home"),
+    env,
+    platform: "win32",
+  };
+
+  installHyperFrames(
+    path.join(env.LOCALAPPDATA, "npm-cache", "_npx", "aaa", "node_modules", "hyperframes"),
+    "9.0.0"
+  );
+  const globalInstall = installHyperFrames(
+    path.join(env.APPDATA, "npm", "node_modules", "hyperframes"),
+    "1.0.0"
+  );
+
+  const fromGlobal = findHyperFrames(options);
+  assert.equal(fromGlobal.bin, globalInstall.bin);
+  assert.equal(fromGlobal.source, "npm-global");
+
+  const homeInstall = installHyperFrames(
+    path.join(options.home, "tools", "node_modules", "hyperframes"),
+    "0.5.0"
+  );
+  assert.equal(findHyperFrames(options).bin, homeInstall.bin);
+});
+
+test("npmGlobalRoots reads the env prefix, .npmrc and the Node location", () => {
+  const root = makeTemp();
+  const home = path.join(root, "home");
+  writeFile(path.join(home, ".npmrc"), "registry=https://example.invalid/\r\nprefix=~/.npm-global\r\n");
+
+  const posix = npmGlobalRoots(
+    { HOME: home, npm_config_prefix: path.join(root, "env-prefix") },
+    { platform: "linux", execPath: path.join(root, "node", "bin", "node") }
+  );
+  assert.deepEqual(posix, [
+    path.join(root, "env-prefix", "lib", "node_modules"),
+    path.join(home, ".npm-global", "lib", "node_modules"),
+    path.join(root, "node", "lib", "node_modules"),
+  ]);
+
+  const win = npmGlobalRoots(
+    { USERPROFILE: path.join(root, "empty"), APPDATA: path.join(root, "roaming") },
+    { platform: "win32", execPath: path.join(root, "nodejs", "node.exe") }
+  );
+  assert.deepEqual(win, [
+    path.join(root, "roaming", "npm", "node_modules"),
+    path.join(root, "nodejs", "node_modules"),
+  ]);
 });

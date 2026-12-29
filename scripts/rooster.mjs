@@ -3604,14 +3604,24 @@ function hyperFramesCliCommand(args) {
   if (args.force) cli.push("--force");
   if (args.json) cli.push("--json");
 
-  const command = ["npx", "--yes", "hyperframes", ...cli].map(quoteCmd).join(" ");
-  const result = spawnSync(command, {
+  // Run only an already-installed HyperFrames (no download), and pass the
+  // arguments as an array so no shell ever interprets them.
+  const info = engineVersion("hyperframes", {
+    workspace: WORKSPACE,
+    cwd,
+    home: ROOSTER_HOME,
+  });
+  if (!info?.bin) {
+    fail(
+      "HyperFrames not found. Install it first with `npm install --prefix <workspace>/cache/tools hyperframes@<version>` or `npm install -g hyperframes@<version>`."
+    );
+  }
+  const result = spawnSync(process.execPath, [info.bin, ...cli], {
     cwd,
     encoding: "utf8",
     timeout: 15 * 60 * 1000,
     maxBuffer: 20 * 1024 * 1024,
     windowsHide: true,
-    shell: true,
   });
   const ok = !result.error && result.status === 0;
   if (!ok) {
@@ -4561,7 +4571,7 @@ function qaCommand(args) {
       quality: args.draft ? "draft" : args.final ? "final" : null,
       lufs: lufsTarget,
     },
-    engine: engineVersion("hyperframes")?.version || null,
+    engine: engineVersion("hyperframes", { workspace: WORKSPACE, home: ROOSTER_HOME })?.version || null,
   });
 
   const outDir = path.join(project.dir, "qa");
@@ -4723,7 +4733,7 @@ function ocrWasmInstall() {
 }
 
 function toolsStatus() {
-  const hf = engineVersion("hyperframes");
+  const hf = engineVersion("hyperframes", { workspace: WORKSPACE, home: ROOSTER_HOME });
   const tesseract = versionOf("tesseract");
   const swiftc = process.platform === "darwin" ? versionOf("swiftc", ["-version"], { timeout: 30000 }) : null;
   const python = versionOf("python", ["--version"]);
@@ -7739,7 +7749,7 @@ function renderHyperFramesElementDocument(project, plan, element, spec, theme) {
 }
 
 function hyperFramesBin() {
-  const found = findHyperFrames();
+  const found = findHyperFrames({ workspace: WORKSPACE, home: ROOSTER_HOME });
   return found?.bin || null;
 }
 
@@ -7964,9 +7974,9 @@ function buildHyperFrames(project, plan, args) {
     private: true,
     type: "module",
     scripts: {
-      dev: "npx --yes hyperframes preview",
-      check: "npx --yes hyperframes check",
-      render: "npx --yes hyperframes render",
+      dev: "npx --no-install hyperframes preview",
+      check: "npx --no-install hyperframes check",
+      render: "npx --no-install hyperframes render",
     },
   });
   writeJson(path.join(engineDir, "meta.json"), {
@@ -8047,7 +8057,7 @@ function ensureFilmCraftHyperFramesProject(project, plan, theme, specs, paths) {
     name: `${project.slug}-filmcraft-elements`,
     private: true,
     type: "module",
-    scripts: { render: "npx --yes hyperframes render" },
+    scripts: { render: "npx --no-install hyperframes render" },
   });
   writeJson(path.join(paths.hyperframesDir, "meta.json"), {
     id: `${project.slug}-filmcraft-elements`,
