@@ -24,6 +24,20 @@ const EDGE_ALIASES = new Set(["edge", "edge-tts", "edgetts", "edge_tts"]);
 const HYPERFRAMES_ALIASES = new Set(["hyperframes", "hyper-frames", "hf"]);
 const API_PROVIDER_IDS = new Set(["openai", "elevenlabs", "gemini"]);
 
+/**
+ * One Kokoro voice per language. The voice prefix also selects the phonemizer.
+ * Japanese is left out: the bundled phonemizer reads kanji as "Chinese letter".
+ */
+const KOKORO_VOICES = Object.freeze({
+  en: "af_heart",
+  es: "ef_dora",
+  fr: "ff_siwis",
+  hi: "hf_alpha",
+  it: "if_sara",
+  pt: "pf_dora",
+  zh: "zf_xiaobei",
+});
+
 const HEADING_RE = /^(#{1,6})\s+(.+?)\s*$/;
 const FENCE_RE = /^\s*(```|~~~)/;
 const HR_RE = /^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/;
@@ -87,6 +101,43 @@ function formatCommand(command, args, stdin) {
   }
   const line = [command, ...args].map(quoteArg).join(" ");
   return stdin ? `${line} <<< ${JSON.stringify(stdin)}` : line;
+}
+
+/**
+ * Text file that carries one line to HyperFrames. A positional argument ending
+ * in `.txt` is read as a file path, so the text always goes through a file.
+ *
+ * @param {string} out Audio output path.
+ * @returns {string}
+ */
+export function ttsTextFilePath(out) {
+  return `${out}.tts-input.txt`;
+}
+
+/**
+ * Voice to use when the caller did not choose one.
+ *
+ * @param {string} provider Provider id.
+ * @param {string} [language] BCP 47 tag, such as `pt-BR`.
+ * @returns {string|null} Null when HyperFrames has no voice for the language.
+ */
+export function defaultTtsVoice(provider, language) {
+  const tag = String(language || "en-US").toLowerCase();
+  if (HYPERFRAMES_ALIASES.has(String(provider).toLowerCase())) {
+    if (tag === "en-gb") return "bf_emma";
+    return KOKORO_VOICES[tag.split(/[-_]/)[0]] || null;
+  }
+  return tag.startsWith("pt") ? "pt-BR-FranciscaNeural" : "en-US-AriaNeural";
+}
+
+/** HyperFrames takes a speed multiplier (0.1-3.0), not a percentage. */
+function speedFromRate(rateArg) {
+  if (!rateArg) return "";
+  const speed = round(1 + Number.parseFloat(rateArg) / 100);
+  if (speed < 0.1 || speed > 3) {
+    throw new RangeError(`Rate ${rateArg} is outside HyperFrames' speed range. Use 0.1x to 3x.`);
+  }
+  return String(speed);
 }
 
 function normalizeRate(rate) {
@@ -609,7 +660,7 @@ function providerIdOf(provider) {
  * The function may run `--version`/`--help` probes for installed CLIs; it never
  * synthesizes audio and never calls an API.
  *
- * @param {{cwd?: string, timeout?: number, probe?: boolean, preferred?: string}} [options]
+ * @param {{cwd?: string, timeout?: number, probe?: boolean, preferred?: string, hyperFramesBin?: string|null}} [options]
  * @returns {object} Provider list, availability, command templates, and a default provider.
  */
 export function detectTtsProviders(options = {}) {
@@ -623,7 +674,10 @@ export function detectTtsProviders(options = {}) {
     ? probeCli("edge-tts", ["--version"], { cwd, timeout })
     : { found: false, version: null };
 
-  const localHyperFrames = findHyperFrames(cwd);
+  // The caller's resolved binary also covers the npx cache and global installs.
+  const localHyperFrames = options.hyperFramesBin
+    ? { bin: options.hyperFramesBin, version: null }
+    : findHyperFrames(cwd);
   let hyperFrames = {
     found: Boolean(localHyperFrames),
     version: localHyperFrames?.version || null,
@@ -658,12 +712,12 @@ export function detectTtsProviders(options = {}) {
         "--no-install",
         "hyperframes",
         "tts",
-        "--text",
-        "{text}",
+        "--text-file",
+        "{textFile}",
         "--voice",
         "{voice}",
-        "--rate",
-        "{rate}",
+        "--speed",
+        "{speed}",
         "--out",
         "{out}",
       ],
@@ -794,7 +848,7 @@ export function detectTtsProviders(options = {}) {
 
 function fillTemplate(value, values) {
   return String(value).replace(
-    /\{(text|voice|out|rate|language|model)\}/g,
+    /\{(text|textFile|voice|out|rate|speed|language|model)\}/g,
     (_, key) => values[key] ?? ""
   );
 }
@@ -850,6 +904,7 @@ export function buildTtsArgs({
   let commandName;
   let commandArgs;
   let stdinText = null;
+  let inputFile = null;
   let generic = false;
   const providerIsApi =
     (providerObject &&
@@ -871,9 +926,10 @@ export function buildTtsArgs({
     commandArgs.push("--write-media", output);
   } else if (!providerObject && HYPERFRAMES_ALIASES.has(key)) {
     commandName = command || "npx";
-    commandArgs = ["--no-install", "hyperframes", "tts", "--text", sourceText];
+    inputFile = { path: ttsTextFilePath(output), content: sourceText };
+    commandArgs = ["--no-install", "hyperframes", "tts", "--text-file", inputFile.path];
     if (values.voice) commandArgs.push("--voice", values.voice);
-    if (rateArg) commandArgs.push("--rate", rateArg);
+    if (rateArg) commandArgs.push("--speed", speedFromRate(rateArg));
     commandArgs.push("--out", output);
     notes.push(
       "Verify HyperFrames TTS flags with `npx --no-install hyperframes tts --help`; flags can change between releases."
@@ -896,11 +952,18 @@ export function buildTtsArgs({
 
     if (template) {
       commandArgs = [];
+      if (template.some((entry) => String(entry).includes("{textFile}"))) {
+        inputFile = { path: ttsTextFilePath(output), content: sourceText };
+        values.textFile = inputFile.path;
+      }
+      if (template.some((entry) => String(entry).includes("{speed}"))) {
+        values.speed = speedFromRate(rateArg);
+      }
       for (const entry of template) {
         const rawArg = String(entry);
         const filled = fillTemplate(rawArg, values);
         const optionalPlaceholder =
-          /^\{(?:rate|voice|model|language)\}$/.test(rawArg.trim()) &&
+          /^\{(?:rate|speed|voice|model|language)\}$/.test(rawArg.trim()) &&
           filled === "";
         if (optionalPlaceholder) {
           if (
@@ -932,6 +995,7 @@ export function buildTtsArgs({
     command: commandName,
     args: commandArgs,
     stdin: stdinText,
+    inputFile,
     output,
     voice: values.voice || null,
     rate: rateArg,

@@ -22,7 +22,7 @@ import { mixAudioArgs } from "./features/audio.mjs";
 import { buildColorFilters, buildStabilizePasses, colorArgs } from "./features/color.mjs";
 import { hyperframesTransition, hyperframesZoom } from "./features/motion.mjs";
 import { renderChartSvg, validateChart, chartSummary } from "./features/charts.mjs";
-import { splitScript, detectTtsProviders, buildTtsArgs, buildVoiceoverPlan } from "./features/tts.mjs";
+import { splitScript, detectTtsProviders, buildTtsArgs, buildVoiceoverPlan, defaultTtsVoice } from "./features/tts.mjs";
 import { videoEncoderArgs } from "./features/encoders.mjs";
 import { buildMulticamPlan, speedFilter, jlCutOffsets } from "./features/multicam.mjs";
 import { cacheClear, cacheGc, cacheInfo, cacheRoot, readCache, withCache } from "./lib/cache.mjs";
@@ -5360,13 +5360,15 @@ async function ttsCommand(args) {
   const lines = splitScript(script);
   if (!lines.length) fail(`No speakable lines found in ${scriptPath}.`);
 
-  const providers = detectTtsProviders();
+  const providers = detectTtsProviders({ hyperFramesBin: hyperFramesBin() });
   const provider = args.provider || providers.defaultProvider || "edge-tts";
   const language = String(args.language || project.config.language || "en-US");
-  const voice =
-    args.voice ||
-    process.env.ROOSTER_TTS_VOICE ||
-    (language.toLowerCase().startsWith("pt") ? "pt-BR-FranciscaNeural" : "en-US-AriaNeural");
+  const voice = args.voice || process.env.ROOSTER_TTS_VOICE || defaultTtsVoice(provider, language);
+  if (!voice) {
+    fail(
+      `HyperFrames has no default voice for ${language}. Pass --voice <id>, or use --provider edge-tts --voice <id>.`
+    );
+  }
 
   const manifest = buildVoiceoverPlan({
     lines,
@@ -5398,6 +5400,7 @@ async function ttsCommand(args) {
       });
       console.log("\n  First command:");
       console.log(`  ${preview.display || "(provider has no shell command)"}`);
+      if (preview.inputFile) console.log("  (the text file is written only while generating)");
     }
     console.log("\n  Re-run with --generate after the user approves TTS/network use.");
     return;
@@ -5419,7 +5422,7 @@ async function ttsCommand(args) {
     refresh: Boolean(args.refresh),
     cachePath: path.join(project.dir, "edit", "voiceover.cache.json"),
     run: (descriptor) => {
-      // On Windows the narration text must not pass through cmd.exe (npx.cmd).
+      // HyperFrames runs through Node; narration text never passes through cmd.exe.
       const spawn = resolveTtsSpawn(descriptor.command, descriptor.args, {
         hyperFramesBin: hyperFramesBin(),
       });

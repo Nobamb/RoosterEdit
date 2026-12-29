@@ -9,7 +9,9 @@
  * through the injected runner.
  *
  * `run` receives a command descriptor:
- *   { command: string, args: string[], stdin: string|null, out: string, cwd: string }
+ *   { command: string, args: string[], stdin: string|null, out: string, cwd: string,
+ *     inputFile?: { path: string, content: string }|null }
+ * An `inputFile` is written before each attempt and removed after it.
  * and resolves to `{ ok, stdout, stderr, status }`. A rejected promise is
  * treated as a failed attempt.
  *
@@ -21,7 +23,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
-import { buildTtsArgs } from "../features/tts.mjs";
+import { buildTtsArgs, ttsTextFilePath } from "../features/tts.mjs";
 
 export const TTS_CACHE_SCHEMA = "rooster.tts-cache/v1";
 
@@ -277,7 +279,10 @@ export async function generateVoiceover({
     while (attempt <= MAX_RETRIES) {
       attempt += 1;
       let result;
+      const input = job.command.inputFile;
+      const inputPath = input ? path.resolve(dir, input.path) : null;
       try {
+        if (inputPath) fs.writeFileSync(inputPath, input.content, "utf8");
         result = await run(job.command);
       } catch (error) {
         result = {
@@ -285,6 +290,8 @@ export async function generateVoiceover({
           error: error?.message || String(error),
           transient: error?.transient,
         };
+      } finally {
+        if (inputPath) fs.rmSync(inputPath, { force: true });
       }
 
       const bytes = fileSize(job.out);
@@ -531,15 +538,20 @@ function commandMatches(command, config) {
 
 function commandWithOutput(command, out, dir) {
   const previous = command.output ?? command.out ?? null;
+  const inputFile = command.inputFile
+    ? { ...command.inputFile, path: ttsTextFilePath(out) }
+    : null;
   const args = Array.isArray(command.args)
-    ? command.args.map((arg) =>
-        previous !== null && typeof arg === "string" && arg === String(previous) ? out : arg
-      )
+    ? command.args.map((arg) => {
+        if (inputFile && arg === command.inputFile.path) return inputFile.path;
+        return previous !== null && typeof arg === "string" && arg === String(previous) ? out : arg;
+      })
     : [];
 
   return {
     ...command,
     args,
+    inputFile,
     out,
     output: out,
     cwd: dir,

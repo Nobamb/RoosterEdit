@@ -1,10 +1,12 @@
 /**
- * Keep narration text away from cmd.exe.
+ * Decide how a TTS command is started.
+ *
+ * The `npx` HyperFrames command runs the installed CLI with Node on every
+ * platform, so generation uses the same binary that detection found.
  *
  * On Windows, `.cmd`/`.bat` shims such as `npx.cmd` only run through cmd.exe,
  * which reads the arguments again as a command line. A narration line with
- * quotes and `&` could then run another command. HyperFrames is started with
- * Node directly instead, and any other shim is refused.
+ * quotes and `&` could then run another command, so any other shim is refused.
  *
  * Pure: no filesystem access and no child processes.
  */
@@ -19,18 +21,21 @@ const SHIM = /\.(cmd|bat)$|^(npm|npx|pnpm|yarn)$/i;
  */
 export function resolveTtsSpawn(command, args, options = {}) {
   const platform = options.platform || process.platform;
-  if (platform !== "win32" || !SHIM.test(String(command))) {
-    return { command, args };
-  }
+  const isHyperFrames = command === "npx" && args[0] === "--no-install" && args[1] === "hyperframes";
 
-  if (command === "npx" && args[0] === "--no-install" && args[1] === "hyperframes") {
-    if (!options.hyperFramesBin) {
-      return { error: "HyperFrames not found. Install it, or set ROOSTER_HYPERFRAMES_BIN to its folder." };
-    }
+  if (isHyperFrames && options.hyperFramesBin) {
     return {
       command: options.execPath || process.execPath,
       args: [options.hyperFramesBin, ...args.slice(2)],
     };
+  }
+
+  if (platform !== "win32" || !SHIM.test(String(command))) {
+    return { command, args };
+  }
+
+  if (isHyperFrames) {
+    return { error: "HyperFrames not found. Install it, or set ROOSTER_HYPERFRAMES_BIN to its folder." };
   }
 
   return {

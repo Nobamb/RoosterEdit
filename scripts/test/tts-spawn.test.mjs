@@ -23,7 +23,17 @@ test("on Windows, a missing engine or another shim is refused", () => {
   }
 });
 
-test("other platforms and real executables are left alone", () => {
+test("a resolved HyperFrames binary is used on every platform", () => {
+  const result = resolveTtsSpawn("npx", npxArgs, {
+    platform: "linux",
+    hyperFramesBin: "/hf/bin/hyperframes.mjs",
+    execPath: "/usr/bin/node",
+  });
+  assert.equal(result.command, "/usr/bin/node");
+  assert.equal(result.args[0], "/hf/bin/hyperframes.mjs");
+});
+
+test("other platforms without a binary and real executables are left alone", () => {
   assert.deepEqual(resolveTtsSpawn("npx", npxArgs, { platform: "linux" }), { command: "npx", args: npxArgs });
   assert.deepEqual(resolveTtsSpawn("edge-tts", ["--text", hostile], { platform: "win32" }), {
     command: "edge-tts",
