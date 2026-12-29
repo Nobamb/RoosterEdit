@@ -22,8 +22,10 @@ import { mixAudioArgs } from "./features/audio.mjs";
 import { buildColorFilters, buildStabilizePasses, colorArgs } from "./features/color.mjs";
 import { hyperframesTransition, hyperframesZoom } from "./features/motion.mjs";
 import { renderChartSvg, validateChart, chartSummary } from "./features/charts.mjs";
-import { splitScript, detectTtsProviders, buildTtsArgs, buildVoiceoverPlan } from "./features/tts.mjs";
+import { splitScript, detectTtsProviders, buildTtsArgs, buildVoiceoverPlan, defaultTtsVoice } from "./features/tts.mjs";
 import { videoEncoderArgs } from "./features/encoders.mjs";
+import { elementTemplate, elementPosition, listItems, splitLowerThird, emphasisParts } from "./features/element-text.mjs";
+import { nativeTemplate, graphicLayout, graphicCreateCommand, graphicDetailCommands } from "./features/filmcraft-graphics.mjs";
 import { buildMulticamPlan, speedFilter, jlCutOffsets } from "./features/multicam.mjs";
 import { cacheClear, cacheGc, cacheInfo, cacheRoot, readCache, withCache } from "./lib/cache.mjs";
 import { runAsync, runPool } from "./lib/exec.mjs";
@@ -71,6 +73,7 @@ import {
   filmCraftOnboardingPrompt,
   filmCraftRun,
   filmCraftStatus,
+  runFilmCraft,
   filmCraftVersion,
   findFilmCraft,
   normalizeFilmCraftBridge,
@@ -139,6 +142,7 @@ import {
 import { getBrollIndex } from "./lib/broll-index.mjs";
 import { contactSheetArgs, extractFramesArgs } from "./lib/qa-frames.mjs";
 import { generateVoiceover } from "./lib/tts-runner.mjs";
+import { resolveTtsSpawn } from "./lib/tts-spawn.mjs";
 import { harnessIds, installSkill } from "./lib/install.mjs";
 import {
   fasterWhisperArgs,
@@ -1142,6 +1146,19 @@ function installCommand(args) {
   console.log("\nNext:");
   console.log("  1. Open your agent in the project where you want to make videos.");
   console.log('  2. Say: "Set up RoosterEdit and check my environment."');
+  // A clone (or fork) may carry changes the npm release does not have, so never
+  // point its user at `npx rooster-edit@latest`, which would overwrite them.
+  if (exists(path.join(SKILL_ROOT, ".git"))) {
+    const script = path.join(SKILL_ROOT, "scripts", "rooster.mjs");
+    const target = args.dir
+      ? ` --dir "${path.resolve(CWD, String(args.dir))}"`
+      : `${args.harness ? ` --harness ${harness}` : ""}${args.global ? " --global" : ""}`;
+    console.log(`  3. Or run: node "${path.join(result.dest, "scripts", "rooster.mjs")}" doctor`);
+    console.log(`\nUpdate later: update the clone at "${SKILL_ROOT}", then run`);
+    console.log(`  node "${script}" install${target} --force`);
+    console.log("  (`npx rooster-edit@latest` installs the npm release and overwrites local changes.)");
+    return;
+  }
   console.log("  3. Or run: npx rooster-edit doctor");
   console.log("\nUpdate later with: npx rooster-edit@latest install --force");
 }
@@ -3604,14 +3621,24 @@ function hyperFramesCliCommand(args) {
   if (args.force) cli.push("--force");
   if (args.json) cli.push("--json");
 
-  const command = ["npx", "--yes", "hyperframes", ...cli].map(quoteCmd).join(" ");
-  const result = spawnSync(command, {
+  // Run only an already-installed HyperFrames (no download), and pass the
+  // arguments as an array so no shell ever interprets them.
+  const info = engineVersion("hyperframes", {
+    workspace: WORKSPACE,
+    cwd,
+    home: ROOSTER_HOME,
+  });
+  if (!info?.bin) {
+    fail(
+      "HyperFrames not found. Install it first with `npm install --prefix <workspace>/cache/tools hyperframes@<version>` or `npm install -g hyperframes@<version>`."
+    );
+  }
+  const result = spawnSync(process.execPath, [info.bin, ...cli], {
     cwd,
     encoding: "utf8",
     timeout: 15 * 60 * 1000,
     maxBuffer: 20 * 1024 * 1024,
     windowsHide: true,
-    shell: true,
   });
   const ok = !result.error && result.status === 0;
   if (!ok) {
@@ -4561,7 +4588,7 @@ function qaCommand(args) {
       quality: args.draft ? "draft" : args.final ? "final" : null,
       lufs: lufsTarget,
     },
-    engine: engineVersion("hyperframes")?.version || null,
+    engine: engineVersion("hyperframes", { workspace: WORKSPACE, home: ROOSTER_HOME })?.version || null,
   });
 
   const outDir = path.join(project.dir, "qa");
@@ -4723,7 +4750,7 @@ function ocrWasmInstall() {
 }
 
 function toolsStatus() {
-  const hf = engineVersion("hyperframes");
+  const hf = engineVersion("hyperframes", { workspace: WORKSPACE, home: ROOSTER_HOME });
   const tesseract = versionOf("tesseract");
   const swiftc = process.platform === "darwin" ? versionOf("swiftc", ["-version"], { timeout: 30000 }) : null;
   const python = versionOf("python", ["--version"]);
@@ -5336,13 +5363,15 @@ async function ttsCommand(args) {
   const lines = splitScript(script);
   if (!lines.length) fail(`No speakable lines found in ${scriptPath}.`);
 
-  const providers = detectTtsProviders();
+  const providers = detectTtsProviders({ hyperFramesBin: hyperFramesBin() });
   const provider = args.provider || providers.defaultProvider || "edge-tts";
   const language = String(args.language || project.config.language || "en-US");
-  const voice =
-    args.voice ||
-    process.env.ROOSTER_TTS_VOICE ||
-    (language.toLowerCase().startsWith("pt") ? "pt-BR-FranciscaNeural" : "en-US-AriaNeural");
+  const voice = args.voice || process.env.ROOSTER_TTS_VOICE || defaultTtsVoice(provider, language);
+  if (!voice) {
+    fail(
+      `HyperFrames has no default voice for ${language}. Pass --voice <id>, or use --provider edge-tts --voice <id>.`
+    );
+  }
 
   const manifest = buildVoiceoverPlan({
     lines,
@@ -5374,6 +5403,7 @@ async function ttsCommand(args) {
       });
       console.log("\n  First command:");
       console.log(`  ${preview.display || "(provider has no shell command)"}`);
+      if (preview.inputFile) console.log("  (the text file is written only while generating)");
     }
     console.log("\n  Re-run with --generate after the user approves TTS/network use.");
     return;
@@ -5395,7 +5425,12 @@ async function ttsCommand(args) {
     refresh: Boolean(args.refresh),
     cachePath: path.join(project.dir, "edit", "voiceover.cache.json"),
     run: (descriptor) => {
-      const result = run(descriptor.command, descriptor.args, {
+      // HyperFrames runs through Node; narration text never passes through cmd.exe.
+      const spawn = resolveTtsSpawn(descriptor.command, descriptor.args, {
+        hyperFramesBin: hyperFramesBin(),
+      });
+      if (spawn.error) return { ok: false, status: null, stdout: "", stderr: spawn.error, error: spawn.error };
+      const result = run(spawn.command, spawn.args, {
         cwd: descriptor.cwd,
         timeout: 5 * 60 * 1000,
       });
@@ -6834,70 +6869,6 @@ function renderHyperFramesElement(element, index, theme = {}) {
   );
 }
 
-function elementTemplate(element, text, data) {
-  if (element.type === "custom" || element.template === "custom") return "custom";
-  if (element.template) return String(element.template);
-  const role = String(element.role || "").toLowerCase();
-  switch (String(element.type || "")) {
-    case "letreiro":
-      return role === "chapter" || role === "section" ? "chapter" : "title";
-    case "caption-emphasis":
-      return "emphasis";
-    case "lower-third":
-      return "lower-third";
-    case "lista":
-      return "list";
-    case "end-card":
-      return "end-card";
-    case "broll":
-      return "broll";
-    case "parallax":
-      return "parallax";
-    case "canvas":
-      return "canvas";
-    case "grafico":
-      if (element.chart) return "chart";
-      if (data.rows || /\d/.test(text) && /→|->|a\s|para/i.test(text)) return "counter";
-      if (data.nodes || /→|->|=|\+|·/.test(text)) return "diagram";
-      if (String(data.command || "").length) return "terminal";
-      return "callout";
-    default:
-      return "callout";
-  }
-}
-
-function elementPosition(element, template, data) {
-  const explicit = String(element.position || data.position || "");
-  if (["top-left", "top-right", "bottom-left", "bottom-right", "center", "center-left"].includes(explicit)) {
-    return explicit;
-  }
-  if (template === "custom") return "center";
-  switch (template) {
-    case "chapter":
-    case "title":
-      return "center-left";
-    case "parallax":
-      return "center-left";
-    case "canvas":
-      return "center";
-    case "counter":
-      return "top-right";
-    case "diagram":
-      return "bottom-right";
-    case "emphasis":
-      return "bottom-center";
-    case "lower-third":
-    case "list":
-    case "callout":
-    case "terminal":
-      return "bottom-left";
-    case "end-card":
-      return "center";
-    default:
-      return "bottom-right";
-  }
-}
-
 function diagramNodes(text, data) {
   if (Array.isArray(data.nodes) && data.nodes.length) {
     return data.nodes.map((node) => (typeof node === "string" ? node : node?.label || node?.text || "")).filter(Boolean);
@@ -6926,36 +6897,6 @@ function counterRows(text, data) {
     return parts.map((part, index) => ({ value: part, label: index === 0 ? "antes" : "depois" }));
   }
   return [{ value: String(text || "—"), label: data.label || "" }];
-}
-
-function listItems(text, data) {
-  if (Array.isArray(data.items) && data.items.length) {
-    return data.items.map((item) => (typeof item === "string" ? item : item?.label || item?.text || "")).filter(Boolean);
-  }
-  return String(text || "")
-    .split(/\s*(?:·|\||,|\n)\s*/g)
-    .map((item) => item.trim())
-    .filter(Boolean)
-    .slice(0, 6);
-}
-
-function splitLowerThird(text, data) {
-  if (data.name || data.role) {
-    return { name: String(data.name || "").trim(), role: String(data.role || "").trim() };
-  }
-  const parts = String(text || "")
-    .split(/\s*(?:·|—|–|\|)\s*/g)
-    .map((part) => part.trim())
-    .filter(Boolean);
-  return { name: parts[0] || "", role: parts.slice(1).join(" · ") };
-}
-
-function emphasisParts(text, data) {
-  return {
-    text: String(data.text ?? text ?? "").trim(),
-    strike: String(data.strike ?? "").trim(),
-    tag: String(data.tag ?? "").trim(),
-  };
 }
 
 /**
@@ -7739,7 +7680,7 @@ function renderHyperFramesElementDocument(project, plan, element, spec, theme) {
 }
 
 function hyperFramesBin() {
-  const found = findHyperFrames();
+  const found = findHyperFrames({ workspace: WORKSPACE, home: ROOSTER_HOME });
   return found?.bin || null;
 }
 
@@ -7964,9 +7905,9 @@ function buildHyperFrames(project, plan, args) {
     private: true,
     type: "module",
     scripts: {
-      dev: "npx --yes hyperframes preview",
-      check: "npx --yes hyperframes check",
-      render: "npx --yes hyperframes render",
+      dev: "npx --no-install hyperframes preview",
+      check: "npx --no-install hyperframes check",
+      render: "npx --no-install hyperframes render",
     },
   });
   writeJson(path.join(engineDir, "meta.json"), {
@@ -8047,7 +7988,7 @@ function ensureFilmCraftHyperFramesProject(project, plan, theme, specs, paths) {
     name: `${project.slug}-filmcraft-elements`,
     private: true,
     type: "module",
-    scripts: { render: "npx --yes hyperframes render" },
+    scripts: { render: "npx --no-install hyperframes render" },
   });
   writeJson(path.join(paths.hyperframesDir, "meta.json"), {
     id: `${project.slug}-filmcraft-elements`,
@@ -8249,6 +8190,59 @@ function filmCraftMarkerCommands(markers) {
     }));
 }
 
+/** Fonts FilmCraft can use here, including installed system fonts. */
+function filmCraftFonts(cli) {
+  const result = runFilmCraft(cli, ["exec", "fonts.list", JSON.stringify({ system: true })]);
+  try {
+    const parsed = JSON.parse(result.stdout);
+    const fonts = Array.isArray(parsed) ? parsed : parsed?.result;
+    if (result.ok && Array.isArray(fonts)) return fonts;
+  } catch {
+    // Reported below.
+  }
+  console.warn("  ! Could not list FilmCraft fonts; text uses FilmCraft's default font.");
+  return [];
+}
+
+/** Lay out the elements FilmCraft draws itself and key each one by its content. */
+function filmCraftGraphics(cli, specs, theme, format, fps) {
+  if (!specs.length) return [];
+  const width = Number(format.width) || 1920;
+  const height = Number(format.height) || 1080;
+  const fonts = filmCraftFonts(cli);
+  return specs.map((spec) => {
+    const layout = graphicLayout(spec.element, { width, height, theme, fonts });
+    const hash = hashKey(["rooster.filmcraft-graphic/v1", layout, spec.start, spec.duration, spec.trackIndex, fps]);
+    return { spec, layout, hash };
+  });
+}
+
+/** Draw one graphic clip in the FilmCraft project and return its state entry. */
+function addFilmCraftGraphic(cli, projectFile, graphic, fps) {
+  const { spec, layout, hash } = graphic;
+  const timing = { track: spec.trackIndex, start: spec.start, duration: spec.duration, fps };
+  const created = filmCraftRun(cli, projectFile, [graphicCreateCommand(layout, timing)], { save: true });
+  const clip = created.results?.[0]?.result?.clip;
+  if (!created.ok || clip === undefined || clip === null) {
+    fail(`FilmCraft could not create the graphic "${spec.id}":\n${created.error || created.stderr || "no clip id returned"}`);
+  }
+  const detailed = filmCraftRun(cli, projectFile, graphicDetailCommands(layout, clip, timing), { save: true });
+  if (!detailed.ok) {
+    fail(`FilmCraft could not draw the graphic "${spec.id}":\n${detailed.error || detailed.stderr || "unknown error"}`);
+  }
+  if (detailed.results.at(-1)?.result?.layers?.some((layer) => layer.overflow)) {
+    console.warn(`  ! ${spec.id}: some text does not fit its box. Shorten it, or fix the box in FilmCraft.`);
+  }
+  return {
+    hash,
+    native: true,
+    clip,
+    track: `V${spec.trackIndex}`,
+    start: spec.start,
+    duration: spec.duration,
+  };
+}
+
 function syncFilmCraftProject({
   project,
   plan,
@@ -8256,6 +8250,7 @@ function syncFilmCraftProject({
   base,
   baseKey,
   rendered,
+  graphics = [],
   specs,
   format,
   fps,
@@ -8424,6 +8419,10 @@ function syncFilmCraftProject({
       }
     });
 
+    for (const graphic of graphics) {
+      elements[graphic.spec.id] = addFilmCraftGraphic(cli, paths.projectFile, graphic, fps);
+    }
+
     if (captionsFile) {
       const captions = filmCraftRun(
         cli,
@@ -8487,7 +8486,7 @@ function syncFilmCraftProject({
     }
   }
 
-  const currentIds = new Set(rendered.map((item) => item.spec.id));
+  const currentIds = new Set([...rendered, ...graphics].map((item) => item.spec.id));
   const removed = Object.keys(state.elements || {}).filter((id) => !currentIds.has(id));
   for (const id of removed) {
     const clip = state.elements[id]?.clip;
@@ -8506,6 +8505,15 @@ function syncFilmCraftProject({
     state.tracks = { ...(state.tracks || {}), video: neededVideoTracks, audio: state.tracks?.audio || 3 };
   }
 
+  const redraw = [];
+  for (const graphic of graphics) {
+    const previous = state.elements[graphic.spec.id];
+    const hasClip = previous && previous.clip !== null && previous.clip !== undefined;
+    if (hasClip && previous.hash === graphic.hash) continue;
+    if (hasClip) commands.push({ id: "timeline.delete", params: { clips: [previous.clip], ripple: false } });
+    redraw.push(graphic);
+  }
+
   const elementActions = [];
   for (const item of rendered) {
     const spec = item.spec;
@@ -8517,7 +8525,8 @@ function syncFilmCraftProject({
       const sameWindow =
         Math.abs(Number(previous.start) - Number(spec.start)) < 0.001 &&
         Math.abs(Number(previous.duration) - Number(spec.duration)) < 0.001;
-      if (sameWindow) {
+      // A graphic clip cannot take a movie in place; delete it and place anew.
+      if (sameWindow && !previous.native) {
         const key = importKey(`replace:${spec.id}`, item.file);
         elementActions.push({ kind: "replace", spec, key, clip: previous.clip, hash: item.hash, file: item.file });
       } else {
@@ -8655,6 +8664,11 @@ function syncFilmCraftProject({
     }
   }
 
+  // After the deletions above, so the old clips no longer occupy their tracks.
+  for (const graphic of redraw) {
+    state.elements[graphic.spec.id] = addFilmCraftGraphic(cli, paths.projectFile, graphic, fps);
+  }
+
   if (baseChanged) {
     state.cuts = nextCuts;
     state.audio = nextAudio;
@@ -8690,6 +8704,10 @@ function buildFilmCraft(project, plan, args) {
   const plannedDuration = Number(remapped.duration) || Number(format.duration) || 0;
   const baseKey = planMediaKey(project, plan, remapped.keeps, args).mediaKey;
   const filmcraftVersion = filmCraftVersion(cli);
+  const graphicsMode = String(args.graphics || "filmcraft").toLowerCase();
+  if (!["filmcraft", "hyperframes"].includes(graphicsMode)) {
+    fail(`Unknown --graphics "${args.graphics}". Use filmcraft or hyperframes.`);
+  }
   const elementEngines = new Set([engine]);
   for (const element of remapped.plan.elements || []) {
     const resolved = elementEngine(element, engine);
@@ -8745,6 +8763,7 @@ function buildFilmCraft(project, plan, args) {
     }),
     baseKey,
     { width: Number(format.width) || 1920, height: Number(format.height) || 1080, fps, duration: plannedDuration },
+    graphicsMode,
   ]);
   const stateFilesOk = state
     ? [state.base?.path, ...Object.values(state.elements || {}).map((element) => element.file)]
@@ -8793,9 +8812,14 @@ function buildFilmCraft(project, plan, args) {
     duration,
   }).filter((marker) => Number(marker.time) >= 0 && Number(marker.time) <= duration + 0.001);
 
-  const rendered = groupSpecsByEngine(specs, engine).flatMap((group) =>
+  const native =
+    graphicsMode === "filmcraft" ? specs.filter((spec) => spec.renderable && nativeTemplate(spec.element)) : [];
+  const nativeIds = new Set(native.map((spec) => spec.id));
+  const clipSpecs = specs.filter((spec) => !nativeIds.has(spec.id));
+  const rendered = groupSpecsByEngine(clipSpecs, engine).flatMap((group) =>
     renderFilmCraftElements(project, finalPlan, group.specs, theme, group.engine, args, paths)
   );
+  const graphics = filmCraftGraphics(cli, native, theme, finalPlan.format, fps);
   const captionsFile = filmCraftCaptionsFile(project);
   const nextState = syncFilmCraftProject({
     project,
@@ -8804,6 +8828,7 @@ function buildFilmCraft(project, plan, args) {
     base,
     baseKey,
     rendered,
+    graphics,
     specs: specs.filter((spec) => spec.renderable),
     format: finalPlan.format,
     fps,
@@ -8853,7 +8878,9 @@ function buildFilmCraft(project, plan, args) {
   heading(`Built FilmCraft timeline — ${project.slug}`);
   console.log(`  project:  ${paths.projectFile}`);
   console.log(`  base:     ${base.kind} · ${duration.toFixed(2)}s`);
-  console.log(`  elements: ${rendered.length} (${cachedCount} cached) · ${skippedSpecs.length} skipped`);
+  console.log(
+    `  elements: ${graphics.length} drawn in FilmCraft · ${rendered.length} clip(s) (${cachedCount} cached) · ${skippedSpecs.length} skipped`
+  );
   if (skippedSpecs.length) {
     console.log(`  skipped:  ${skippedSpecs.map((spec) => `${spec.id} (${spec.type})`).join(", ")}`);
   }
@@ -10267,6 +10294,7 @@ HyperFrames CLI options:
   --json                          Machine-readable output
   --allow-cut-only                Allow a plan with no visual elements
   --allow-no-music                Allow a plan with no music decision
+  --graphics <id>                 FilmCraft target: filmcraft draws text graphics (default) | hyperframes
   --allow-skipped-elements        Build even when the engine cannot render an element
   --strict-plan                   Fail on any plan quality warning
   --sample <n>                    Build a short montage with n elements (default: 3)

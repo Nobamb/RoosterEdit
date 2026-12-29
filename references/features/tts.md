@@ -60,7 +60,7 @@ const result = detectTtsProviders();
 // result.byId.openai.envKeys -> ["OPENAI_API_KEY"]
 ```
 
-Each provider returns `id`, `kind`, `available`, `version`, `command`, `args`, `stdin`, `requiresNetwork`, `envKeys`, `permissionRequired`, and a note. `args` entries use `{text}`, `{voice}`, `{out}`, `{rate}`, `{model}`, and `{language}` placeholders. API providers return `command: null`; use their SDK or REST API instead of assuming a shell command.
+Each provider returns `id`, `kind`, `available`, `version`, `command`, `args`, `stdin`, `requiresNetwork`, `envKeys`, `permissionRequired`, and a note. `args` entries use `{text}`, `{voice}`, `{out}`, `{rate}`, `{model}`, and `{language}` placeholders; HyperFrames uses `{textFile}` and `{speed}`. API providers return `command: null`; use their SDK or REST API instead of assuming a shell command.
 
 The default order is local `hyperframes`, `edge-tts`, `piper`, then `openai`, `elevenlabs`, and `gemini`. `ROOSTER_TTS_PROVIDER` can request a preferred available provider.
 
@@ -105,7 +105,9 @@ buildTtsArgs({
 });
 ```
 
-`hyperframes` returns an `npx --no-install hyperframes tts ...` shape. Verify its flags with `npx --no-install hyperframes tts --help` before running; CLI flags can change between releases. Known API ids (`openai`, `elevenlabs`, `gemini`) return `command: null`; call their SDK or REST API after permission instead of building a shell command.
+`hyperframes` returns an `npx --no-install hyperframes tts --text-file <out>.tts-input.txt ...` shape. The descriptor's `inputFile` (`path`, `content`) is written before each attempt and removed after it, and a rate becomes `--speed` (0.1x to 3x). Local generation needs Python 3.10+ with `pip install kokoro-onnx soundfile`; set `HYPERFRAMES_PYTHON` when that is not the default Python. Without `--voice`, `tts` picks a Kokoro voice for en, es, fr, hi, it, pt, or zh and stops for other languages. Japanese has no default because the bundled phonemizer misreads kanji. Verify its flags with `npx --no-install hyperframes tts --help` before running; CLI flags can change between releases. Known API ids (`openai`, `elevenlabs`, `gemini`) return `command: null`; call their SDK or REST API after permission instead of building a shell command.
+
+`tts --generate` runs the installed HyperFrames CLI with Node, including one found only in the npx cache. On Windows this keeps narration text away from `cmd.exe`, and any other `.cmd`, `.bat`, or package-manager TTS command is refused. Use an `.exe` as a custom TTS command.
 
 ## Voiceover manifest
 

@@ -138,6 +138,8 @@ node "<skill>/scripts/rooster.mjs" hyperframes timeline <slug> --json
 node "<skill>/scripts/rooster.mjs" hyperframes history <slug> --since mine --who <you>
 ```
 
+The wrapper runs only an installed HyperFrames and never downloads one. Lookup order: `ROOSTER_HYPERFRAMES_BIN`, `<workspace>/cache/tools`, `node_modules` in the working directory, `~/.rooster/tools`, a global `npm install -g`, then the npx cache.
+
 If the `hyperframes` skill is installed, load it and follow its contract. If not, use the commands above and the render contract below. Do not assume the CLI version; check `npx hyperframes --version` or `npx hyperframes doctor`.
 
 ### Project shape
@@ -275,8 +277,10 @@ Generate a filter graph with `trim`, `setpts`, `concat`, overlays, and audio mix
 FilmCraft is opt-in with `--target filmcraft` on `build` or `new`; the default target stays `auto`. The full set is `--target auto|hyperframes|filmcraft`. The build is hybrid:
 
 1. FFmpeg builds the base cut and audio mix, as it does for the other targets.
-2. HyperFrames renders each visual element as its own transparent clip: MOV ProRes 4444 with alpha, one composition per element.
+2. FilmCraft draws the text graphics itself (below); HyperFrames renders every other visual element as its own transparent clip: MOV ProRes 4444 with alpha, one composition per element.
 3. FilmCraft assembles an editable `.fcproj`: source on V1 (video only), the mixed audio on A1, element clips on V2+ (greedy non-overlapping lanes), markers for chapters/elements/cuts, and captions when an SRT or VTT exists.
+
+Titles, chapter cards, lower thirds, lists, callouts, emphasis, and end cards are native graphic clips: rectangles and text layers with a fade and a short slide, editable in FilmCraft. Panels use the theme background; titles sit on the video in the lighter theme color. Hangul text uses an installed Korean font (Pretendard, Noto Sans KR, Malgun Gothic, Apple SD Gothic Neo, or NanumGothic). The layout is simpler than the HyperFrames templates: square corners, no gradients, no per-row stagger. Charts, counters, diagrams, terminals, canvas and parallax scenes, custom HTML, b-roll, and struck-through emphasis stay with HyperFrames. To keep one element there, set `"engine": "hyperframes"` on it; `--graphics hyperframes` keeps all of them there.
 
 ```bash
 node "<skill>/scripts/rooster.mjs" build meu-video --target filmcraft --engine hyperframes
